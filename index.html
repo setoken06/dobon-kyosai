@@ -70,6 +70,21 @@ h1 { font-family: var(--display); font-weight: 400; font-size: 26px; margin: 0; 
 .track { display: flex; align-items: flex-start; }
 .track.animate { transition: transform .3s cubic-bezier(.22,.61,.36,1); }
 .panel { flex: 0 0 100%; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+/* シリーズB：各自の内訳（総入金・支出）＋支出行＋ルールの？ポップアップ */
+.who .meta { font-family: var(--mono); font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 1px; margin-top: 4px; }
+.who .meta .ex { color: var(--danger); }
+.exmid { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.exlabel { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.expense { background: var(--ara-soft); color: var(--danger); }
+.yen.minus { color: var(--danger); }
+.help { margin-left: 6px; width: 18px; height: 18px; border-radius: 999px; border: 0; background: var(--muted); color: var(--paper); font-family: var(--mono); font-weight: 700; font-size: 12px; line-height: 18px; text-align: center; padding: 0; cursor: pointer; vertical-align: middle; }
+.overlay { position: fixed; inset: 0; background: rgba(10,15,13,.55); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+.overlay.open { display: flex; }
+.modal { background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; max-width: 420px; width: 100%; padding: 20px; }
+.modal h3 { font-family: var(--display); font-weight: 400; font-size: 18px; margin: 0 0 14px; }
+.modal p { margin: 0 0 10px; line-height: 1.7; font-size: 14px; }
+.modal p.ex2 { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+.modal .close { margin-top: 6px; width: 100%; padding: 11px; border-radius: 10px; border: 0; background: var(--accent); color: #fff; font-weight: 700; font-family: var(--mono); font-size: 14px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -84,6 +99,17 @@ h1 { font-family: var(--display); font-weight: 400; font-size: 26px; margin: 0; 
 
   <div class="carousel" id="carousel">
     <div class="track" id="track"></div>
+  </div>
+</div>
+
+<div class="overlay" id="ruleOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="シリーズBのルール">
+    <h3>シリーズB のルール</h3>
+    <p><b>支出があったとき、入金額が多い人から充当されます。</b></p>
+    <p class="ex2">例）A:5万 / B:10万 で <b>5万</b>の支出 → B の 5万 が充当（A はそのまま）。</p>
+    <p><b>入金額が等しくなったら、両方から均等に充当。</b></p>
+    <p class="ex2">例）A:5万 / B:10万 で <b>10万</b>の支出 → A から 2.5万、B から 7.5万。</p>
+    <button class="close" id="ruleClose" type="button">閉じる</button>
   </div>
 </div>
 
@@ -160,9 +186,22 @@ const SEASONS = [
       { date: "2026-11-30", who: "ken", amount: 10200 },
       { date: "2026-11-30", who: "aratyan", amount: 9800 },
       { date: "2026-12-01", who: "aratyan", amount: 20000 },
+      // 支出（type:"expense"）。入金が多い者から充当されるルール（buildPanelで計算）
+      { date: "2026-12-03", type: "expense", label: "スマホホルダー", amount: 2846 },
     ],
   },
 ];
+
+// シリーズBの支出充当ルール：入金が多い者から充当、等しくなったら両方から均等に。
+// sk=kenの総入金, sa=aratyanの総入金, E=支出合計 → 各自の負担額を返す
+function allocateExpense(sk, sa, E) {
+  if (E <= 0) return { ken: 0, aratyan: 0 };
+  const diff = Math.abs(sk - sa);
+  const kenHigh = sk >= sa;
+  if (E <= diff) return kenHigh ? { ken: E, aratyan: 0 } : { ken: 0, aratyan: E };
+  const rest = (E - diff) / 2; // 等しくなった後は均等
+  return kenHigh ? { ken: diff + rest, aratyan: rest } : { ken: rest, aratyan: diff + rest };
+}
 
 const $ = (id) => document.getElementById(id);
 const yen = (n) => n.toLocaleString("ja-JP") + "円";
@@ -177,26 +216,39 @@ const track = $("track");
 
 // シーズン1枚分のパネルを作る
 function buildPanel(season) {
+  const isB = !!season.special; // シリーズB：支出の充当と内訳（総入金・支出）を表示
   const rows = season.entries.map((r, i) => ({ ...r, i }));
   const ken = rows.filter((r) => r.who === "ken");
   const ara = rows.filter((r) => r.who === "aratyan");
   const sk = ken.reduce((s, r) => s + r.amount, 0);
   const sa = ara.reduce((s, r) => s + r.amount, 0);
-  const total = sk + sa;
-  const pk = total ? (sk / total) * 100 : 50;
+  const expenseTotal = rows.filter((r) => r.type === "expense").reduce((s, r) => s + r.amount, 0);
+  const alloc = allocateExpense(sk, sa, expenseTotal);
+  const curK = sk - alloc.ken, curA = sa - alloc.aratyan; // 現在の積立額（入金−支出充当）
+  const total = isB ? (curK + curA) : (sk + sa);
+  const bk = isB ? curK : sk, ba = isB ? curA : sa;
+  const pk = (bk + ba) ? (bk / (bk + ba)) * 100 : 50;
+
   const panel = document.createElement("div");
   panel.className = "panel";
   const totalSec = document.createElement("section");
   totalSec.className = "total";
   totalSec.setAttribute("aria-label", "積立の合計");
+
+  const whoCard = (cls, name, sum, cnt, totalIn, ex) => isB
+    ? '<div class="who ' + cls + '"><span class="name">' + name + '</span><span class="sum">' + yen(sum) + '</span>' +
+        '<span class="meta"><span>総入金 ' + yen(totalIn) + '</span><span class="ex">支出 -' + yen(ex) + '</span><span>' + cnt + '回</span></span></div>'
+    : '<div class="who ' + cls + '"><span class="name">' + name + '</span><span class="sum">' + yen(sum) + '</span><span class="cnt">' + cnt + '回</span></div>';
+
   totalSec.innerHTML =
-    '<div class="eyebrow">積立総額</div>' +
+    '<div class="eyebrow">積立総額' + (isB ? ' <button class="help" type="button" aria-label="シリーズBのルール">?</button>' : '') + '</div>' +
     '<div class="amount"><span>' + total.toLocaleString("ja-JP") + '</span><small>円</small></div>' +
     '<div class="bar" aria-hidden="true"><span style="background:var(--ken);width:' + pk + '%"></span><span style="background:var(--ara);width:' + (100 - pk) + '%"></span></div>' +
     '<div class="split">' +
-      '<div class="who ken"><span class="name">ken</span><span class="sum">' + yen(sk) + '</span><span class="cnt">' + ken.length + '回</span></div>' +
-      '<div class="who aratyan"><span class="name">aratyan</span><span class="sum">' + yen(sa) + '</span><span class="cnt">' + ara.length + '回</span></div>' +
+      whoCard("ken", "ken", bk, ken.length, sk, alloc.ken) +
+      whoCard("aratyan", "aratyan", ba, ara.length, sa, alloc.aratyan) +
     '</div>';
+
   const ledger = document.createElement("section");
   ledger.className = "ledger";
   ledger.setAttribute("aria-label", "記帳の一覧");
@@ -210,9 +262,19 @@ function buildPanel(season) {
     for (const r of rows) {
       const row = document.createElement("div"); row.className = "row";
       const d = document.createElement("span"); d.className = "date"; d.textContent = r.date.replace(/-/g, "/");
-      const c = document.createElement("span"); c.className = "chip " + r.who; c.textContent = r.who;
-      const y = document.createElement("span"); y.className = "yen"; y.textContent = yen(r.amount);
-      row.append(d, c, y); list.appendChild(row);
+      if (r.type === "expense") {
+        const mid = document.createElement("div"); mid.className = "exmid";
+        const chip = document.createElement("span"); chip.className = "chip expense"; chip.textContent = "支出";
+        const lab = document.createElement("span"); lab.className = "exlabel"; lab.textContent = r.label || "";
+        mid.append(chip, lab);
+        const y = document.createElement("span"); y.className = "yen minus"; y.textContent = "-" + yen(r.amount);
+        row.append(d, mid, y);
+      } else {
+        const c = document.createElement("span"); c.className = "chip " + r.who; c.textContent = r.who;
+        const y = document.createElement("span"); y.className = "yen"; y.textContent = yen(r.amount);
+        row.append(d, c, y);
+      }
+      list.appendChild(row);
     }
   }
   panel.append(totalSec, ledger);
@@ -278,6 +340,12 @@ carousel.addEventListener("touchend", () => {
 }, { passive: true });
 
 window.addEventListener("resize", () => layout(false));
+
+// シリーズBのルール ？ポップアップ
+const ruleOverlay = $("ruleOverlay");
+document.addEventListener("click", (e) => { if (e.target.closest(".help")) ruleOverlay.classList.add("open"); });
+$("ruleClose").addEventListener("click", () => ruleOverlay.classList.remove("open"));
+ruleOverlay.addEventListener("click", (e) => { if (e.target === ruleOverlay) ruleOverlay.classList.remove("open"); });
 
 buildTrack();
 buildTabs();
