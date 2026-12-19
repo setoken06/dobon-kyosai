@@ -107,6 +107,7 @@ h1 { font-family: var(--display); font-weight: 400; font-size: 26px; margin: 0; 
   <div class="modal" role="dialog" aria-modal="true" aria-label="シリーズBのルール">
     <h3>シリーズB のルール</h3>
     <p><b>支出があったとき、入金額が多い人から充当されます。</b></p>
+    <p class="ex2">充当は支出した時点の残高で決まり、あとから入金しても変わりません。</p>
     <p class="ex2">例）A:5万 / B:10万 で <b>5万</b>の支出 → B の 5万 が充当（A はそのまま）。</p>
     <p><b>入金額が等しくなったら、両方から均等に充当。</b></p>
     <p class="ex2">例）A:5万 / B:10万 で <b>10万</b>の支出 → A から 2.5万、B から 7.5万。</p>
@@ -188,15 +189,15 @@ const SEASONS = [
       { date: "2026-11-30", who: "aratyan", amount: 9800 },
       { date: "2026-12-01", who: "aratyan", amount: 20000 },
       // 支出（type:"expense"）。入金が多い者から充当されるルール（buildPanelで計算）
-      { date: "2026-12-03", type: "expense", label: "スマホホルダー", amount: 2846 },
-      { date: "2026-12-07", type: "expense", label: "指定ナンバー", amount: 5300 },
+      { date: "2026-12-03", type: "expense", label: "スマホホルダー", amount: 2846, from: "aratyan" }, // 出所（画面には出さない。SERIES_B.md 参照）
+      { date: "2026-12-07", type: "expense", label: "指定ナンバー", amount: 5300, from: "aratyan" },
       { date: "2026-12-18", who: "ken", amount: 20000 },
     ],
   },
 ];
 
 // シリーズBの支出充当ルール：入金が多い者から充当、等しくなったら両方から均等に。
-// sk=kenの総入金, sa=aratyanの総入金, E=支出合計 → 各自の負担額を返す
+// sk=kenの残高, sa=aratyanの残高（支出の時点）, E=その支出額 → 各自の負担額を返す
 function allocateExpense(sk, sa, E) {
   if (E <= 0) return { ken: 0, aratyan: 0 };
   const diff = Math.abs(sk - sa);
@@ -225,9 +226,17 @@ function buildPanel(season) {
   const ara = rows.filter((r) => r.who === "aratyan");
   const sk = ken.reduce((s, r) => s + r.amount, 0);
   const sa = ara.reduce((s, r) => s + r.amount, 0);
-  const expenseTotal = rows.filter((r) => r.type === "expense").reduce((s, r) => s + r.amount, 0);
-  const alloc = allocateExpense(sk, sa, expenseTotal);
-  const curK = sk - alloc.ken, curA = sa - alloc.aratyan; // 現在の積立額（入金−支出充当）
+  // 支出は「その時点の残高」で充当する（あとから入金しても過去の充当は変わらない）。日付→記帳順に追いかける
+  const alloc = { ken: 0, aratyan: 0 };
+  let curK = 0, curA = 0; // 現在の積立額（入金−支出充当）
+  for (const r of [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.i - b.i)) {
+    if (r.type === "expense") {
+      const a = allocateExpense(curK, curA, r.amount);
+      alloc.ken += a.ken; alloc.aratyan += a.aratyan;
+      curK -= a.ken; curA -= a.aratyan;
+    } else if (r.who === "ken") curK += r.amount;
+    else if (r.who === "aratyan") curA += r.amount;
+  }
   const total = isB ? (curK + curA) : (sk + sa);
   const bk = isB ? curK : sk, ba = isB ? curA : sa;
   const pk = (bk + ba) ? (bk / (bk + ba)) * 100 : 50;
